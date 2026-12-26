@@ -35,6 +35,11 @@ class Product(BaseModel):
     stock: int
 
 
+class ProductPage(BaseModel):
+    total_matches: int = Field(description="May be higher than the number of products listed")
+    products: list[Product]
+
+
 class LowStock(BaseModel):
     sku: str
     name: str
@@ -68,11 +73,14 @@ class SalesRow(BaseModel):
 
 
 class SalesReport(BaseModel):
+    today: str
     start: str
     end: str
+    orders_on_record: str = Field(description="First and last order date in the store")
     note: str
     total_revenue_eur: float
     total_orders: int
+    total_rows: int = Field(description="May be higher than the number of rows listed")
     rows: list[SalesRow]
 
 
@@ -107,7 +115,7 @@ def build_server(store: Store, allow_writes: bool = False, today=date.today) -> 
         max_price_eur: Annotated[float | None, Field(ge=0)] = None,
         in_stock_only: bool = False,
         limit: Annotated[int, Field(ge=1, le=50)] = 10,
-    ) -> list[Product]:
+    ) -> ProductPage:
         """Find products by words in the name or description, with optional filters.
 
         Every word must match. If nothing is found, retry with fewer or more general words.
@@ -125,11 +133,10 @@ def build_server(store: Store, allow_writes: bool = False, today=date.today) -> 
             params.append(round(max_price_eur * 100))
         if in_stock_only:
             where.append("stock > 0")
-        rows = store.query(
-            f"SELECT * FROM products WHERE {' AND '.join(where)} ORDER BY name LIMIT ?",
-            (*params, limit),
-        )
-        return [_product(r) for r in rows]
+        source = f"FROM products WHERE {' AND '.join(where)}"
+        rows = store.query(f"SELECT * {source} ORDER BY name LIMIT ?", (*params, limit))
+        total = store.query(f"SELECT COUNT(*) AS n {source}", tuple(params))[0]["n"]
+        return ProductPage(total_matches=total, products=[_product(r) for r in rows])
 
     @server.tool(annotations=READ_ONLY)
     def list_low_stock() -> list[LowStock]:
@@ -174,11 +181,13 @@ def build_server(store: Store, allow_writes: bool = False, today=date.today) -> 
         start: Annotated[date, Field(description="First day, YYYY-MM-DD")],
         end: Annotated[date, Field(description="Last day, inclusive, YYYY-MM-DD")],
         group_by: Literal["product", "category", "day"] = "product",
+        limit: Annotated[int, Field(ge=1, le=400, description="Most rows to list")] = 50,
     ) -> SalesReport:
         """Revenue, units and orders for a period, highest revenue first (by date for "day").
 
         Cancelled orders are excluded. An order with several products counts once in each row it
-        touches, so use total_orders rather than adding up the rows.
+        touches, so use total_orders rather than adding up the rows. The totals cover all rows,
+        listed or not. The result names today's date: use it to work out "last month".
         """
         if end < start:
             raise ToolError("end must not be before start.")
@@ -194,17 +203,21 @@ def build_server(store: Store, allow_writes: bool = False, today=date.today) -> 
             f'SELECT {column} AS "group", {measures} {source} GROUP BY 1 ORDER BY {order_by}', period
         )
         total = store.query(f"SELECT {measures} {source}", period)[0]
+        span = store.query("SELECT MIN(ordered_on) AS a, MAX(ordered_on) AS b FROM orders")[0]
         return SalesReport(
-            start=period[0], end=period[1], note="Cancelled orders are excluded.",
+            today=today().isoformat(), start=period[0], end=period[1],
+            orders_on_record=f"{span['a']} to {span['b']}" if span["a"] else "none",
+            note="Cancelled orders are excluded.", total_rows=len(rows),
             total_revenue_eur=total["cents"] / 100, total_orders=total["orders"],
             rows=[SalesRow(group=r["group"], orders=r["orders"], units=r["units"],
-                           revenue_eur=r["cents"] / 100) for r in rows],
+                           revenue_eur=r["cents"] / 100) for r in rows[:limit]],
         )
 
     if allow_writes:
 
         @server.tool(
             annotations=ToolAnnotations(
+                # Not idempotent: a repeat is refused only while stock differs from expected_stock.
                 read_only_hint=False, destructive_hint=True, idempotent_hint=False,
                 open_world_hint=False,
             )
@@ -212,19 +225,28 @@ def build_server(store: Store, allow_writes: bool = False, today=date.today) -> 
         def adjust_stock(
             sku: Sku,
             delta: Annotated[int, Field(ge=-1000, le=1000, description="Units to add or remove")],
+            expected_stock: Annotated[
+                int, Field(ge=0, description="The current stock, read with search_products")
+            ],
             reason: Annotated[str, Field(min_length=3, max_length=200)],
         ) -> StockChange:
-            """Add or remove units of stock. Each call changes stock again, so never repeat a
-            call that succeeded. The reason is kept in an audit log."""
+            """Add or remove units of stock. Nothing changes if the stock is no longer
+            expected_stock, for example after a sale or because this call was already made.
+            The reason is kept in an audit log."""
             if delta == 0:
                 raise ToolError("delta must not be 0.")
-            new_stock = store.change_stock(sku, delta, reason)
+            new_stock = store.change_stock(sku, delta, reason, expected_stock)
             if new_stock is None:
                 found = store.query("SELECT stock FROM products WHERE sku = ?", (sku,))
-                raise ToolError(
-                    f"Only {found[0]['stock']} units of {sku} in stock." if found
-                    else f"No product with SKU {sku!r}. Use search_products to find it."
-                )
+                if not found:
+                    raise ToolError(f"No product with SKU {sku!r}. Use search_products to find it.")
+                stock = found[0]["stock"]
+                if stock != expected_stock:
+                    raise ToolError(
+                        f"Nothing changed: stock of {sku} is {stock}, not {expected_stock}. "
+                        "Check whether the change was already made before you try again."
+                    )
+                raise ToolError(f"Only {stock} units of {sku} in stock.")
             return StockChange(sku=sku, delta=delta, new_stock=new_stock)
 
     @server.resource("store://policies/{topic}", mime_type="text/plain")

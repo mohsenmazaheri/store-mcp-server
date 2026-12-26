@@ -86,13 +86,16 @@ class Store:
         with closing(self._connect()) as db:
             return [dict(row) for row in db.execute(sql, params)]
 
-    def change_stock(self, sku: str, delta: int, reason: str) -> int | None:
-        """Apply and log a change atomically. None if the SKU is unknown or stock would go < 0."""
+    def change_stock(self, sku: str, delta: int, reason: str, expected: int) -> int | None:
+        """Apply and log a change atomically.
+
+        None if the SKU is unknown, stock is not what the caller expected, or it would go < 0.
+        """
         with closing(self._connect()) as db, db:
             row = db.execute(
-                "UPDATE products SET stock = stock + ? WHERE sku = ? AND stock + ? >= 0"
-                " RETURNING stock",
-                (delta, sku, delta),
+                "UPDATE products SET stock = stock + ? WHERE sku = ? AND stock = ?"
+                " AND stock + ? >= 0 RETURNING stock",
+                (delta, sku, expected, delta),
             ).fetchone()
             if row is None:
                 return None

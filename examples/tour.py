@@ -33,7 +33,8 @@ async def tour(db: Path) -> None:
         tools = (await client.list_tools()).tools
         print("Tools:", ", ".join(t.name for t in tools))
 
-        for p in await call("search_products", query="tent", in_stock_only=True):
+        found = await call("search_products", query="tent", in_stock_only=True)
+        for p in found["products"]:
             print(f"  {p['sku']:<9} {p['name']:<28} {p['price_eur']:>8.2f} EUR  {p['stock']:>3} in stock")
 
         for p in await call("list_low_stock"):
@@ -52,7 +53,7 @@ async def tour(db: Path) -> None:
                   f"{row['revenue_eur']:>10.2f} EUR")
 
         await call("get_order", order_id="42")
-        await call("adjust_stock", sku="TENT-01", delta=5, reason="test")
+        await call("adjust_stock", sku="TENT-01", delta=5, expected_stock=9, reason="test")
 
 
 if __name__ == "__main__":

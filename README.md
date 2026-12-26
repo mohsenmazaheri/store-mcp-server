@@ -58,6 +58,9 @@ claude mcp add store -- uv --directory /absolute/path/to/store-mcp-server run st
 - **Personal data is masked at the source.** The customer's email never reaches the model.
 - **Errors tell the model what to do next**, for example which id format to use.
 - **Every stock change is atomic and logged** with a reason, and stock cannot go below zero.
+- **An immediate retry does not change stock twice.** `adjust_stock` needs the stock the caller expects. After a timeout, repeating the call is refused with a clear message instead of booking the delivery again. If sales have meanwhile brought stock back to the old number, the repeat would go through; a request id would close that gap.
+- **Cut-off lists say so.** Results carry the total number of matches, so the model does not present 10 products as the whole catalogue.
+- **The sales report names today's date** and the period the store has orders for. A model does not know the date, and would otherwise guess what "last month" means.
 
 ## Connect a real store
 

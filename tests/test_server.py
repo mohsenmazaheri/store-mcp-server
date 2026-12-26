@@ -39,6 +39,11 @@ def rows(result):
     return result.structured_content["result"]
 
 
+def products(result):
+    assert not result.is_error, result.content
+    return result.structured_content["products"]
+
+
 def test_write_tool_exists_only_when_enabled(db):
     async def names(client):
         return {t.name for t in (await client.list_tools()).tools}
@@ -50,15 +55,15 @@ def test_write_tool_exists_only_when_enabled(db):
 
 def test_read_only_store_cannot_write(db):
     with pytest.raises(Exception, match="readonly"):
-        Store(db).change_stock("TENT-01", 1, "test")
+        Store(db).change_stock("TENT-01", 1, "test", 9)
 
 
 def test_search_filters(db):
-    assert [p["sku"] for p in rows(call(db, "search_products", {"query": "waterproof boot"}))] == ["BOOT-01"]
-    tents = rows(call(db, "search_products", {"category": "tents", "in_stock_only": True}))
+    assert [p["sku"] for p in products(call(db, "search_products", {"query": "waterproof boot"}))] == ["BOOT-01"]
+    tents = products(call(db, "search_products", {"category": "tents", "in_stock_only": True}))
     assert [p["sku"] for p in tents] == ["TENT-01"]
-    assert rows(call(db, "search_products", {"query": "%"})) == []  # wildcard is literal
-    assert rows(call(db, "search_products", {"query": "' OR 1=1 --"})) == []
+    assert products(call(db, "search_products", {"query": "%"})) == []  # wildcard is literal
+    assert products(call(db, "search_products", {"query": "' OR 1=1 --"})) == []
 
 
 def test_low_stock_is_most_urgent_first(db):
@@ -84,7 +89,7 @@ def test_errors_explain_the_fix(db):
 def test_sales_groupings_agree(db):
     period = {"start": "2025-11-01", "end": "2026-01-31"}
     reports = [
-        call(db, "sales_report", {**period, "group_by": g}).structured_content
+        call(db, "sales_report", {**period, "group_by": g, "limit": 400}).structured_content
         for g in ("product", "category", "day")
     ]
     cancelled = Store(db).query("SELECT count(*) n FROM orders WHERE status = 'cancelled'")[0]["n"]
@@ -99,14 +104,40 @@ def test_empty_period_is_zero_not_an_error(db):
     assert report["total_revenue_eur"] == 0 and report["rows"] == []
 
 
+def adjust(db, sku, delta, expected):
+    args = {"sku": sku, "delta": delta, "expected_stock": expected, "reason": "damaged"}
+    return call(db, "adjust_stock", args, writes=True)
+
+
 def test_adjust_stock_is_logged_and_never_negative(db):
-    ok = call(db, "adjust_stock", {"sku": "TENT-01", "delta": -9, "reason": "damaged"}, writes=True)
-    assert ok.structured_content["new_stock"] == 0
-    bad = call(db, "adjust_stock", {"sku": "TENT-01", "delta": -1, "reason": "damaged"}, writes=True)
+    assert adjust(db, "TENT-01", -9, 9).structured_content["new_stock"] == 0
+    bad = adjust(db, "TENT-01", -1, 0)
     assert bad.is_error and "Only 0 units" in bad.content[0].text
-    unknown = call(db, "adjust_stock", {"sku": "NOPE", "delta": 1, "reason": "damaged"}, writes=True)
+    unknown = adjust(db, "NOPE", 1, 0)
     assert unknown.is_error and "search_products" in unknown.content[0].text
     assert len(Store(db).query("SELECT * FROM stock_changes")) == 1
+
+
+def test_repeated_stock_change_is_applied_once(db):
+    assert not adjust(db, "TENT-01", 5, 9).is_error
+    again = adjust(db, "TENT-01", 5, 9)  # a client that retries after a timeout
+    assert again.is_error and "is 14, not 9" in again.content[0].text
+    assert Store(db).query("SELECT stock FROM products WHERE sku = 'TENT-01'") == [{"stock": 14}]
+
+
+def test_cut_off_lists_say_so(db):
+    page = call(db, "search_products", {"limit": 3}).structured_content
+    assert (len(page["products"]), page["total_matches"]) == (3, 8)
+    period = {"start": "2025-11-01", "end": "2026-01-31", "group_by": "day"}
+    full = call(db, "sales_report", {**period, "limit": 400}).structured_content
+    cut = call(db, "sales_report", {**period, "limit": 2}).structured_content
+    assert len(cut["rows"]) == 2 and cut["total_rows"] == len(full["rows"]) > 50
+    assert cut["total_revenue_eur"] == full["total_revenue_eur"]
+
+
+def test_report_tells_the_model_what_day_it_is(db):
+    report = call(db, "sales_report", {"start": "2020-01-01", "end": "2020-01-02"}).structured_content
+    assert report["today"] == "2026-01-31" and report["orders_on_record"].endswith("2026-01-31")
 
 
 def test_resource_and_prompt(db):
@@ -130,4 +161,4 @@ def test_real_stdio_process(db):
         async with Client(params) as client:
             return await client.call_tool("search_products", {"query": "tent"})
 
-    assert len(rows(anyio.run(run))) == 2
+    assert len(products(anyio.run(run))) == 2
