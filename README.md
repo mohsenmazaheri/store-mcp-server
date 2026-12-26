@@ -4,13 +4,18 @@ An [MCP](https://modelcontextprotocol.io) server that lets an AI assistant answe
 
 It ships with a fictional demo store, so you can try it in two minutes.
 
+![Output of the tour: product search, low stock, an order, a sales report and two refused calls](docs/tour.png)
+
+*Output of `examples/tour.py`, which starts the server and calls its tools through a real MCP client. The last call fails on purpose: without `--allow-writes` the write tool does not exist.*
+
 ## Quick start
 
 Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
-uv run store-mcp --db store.db --seed
+uv run python examples/tour.py            # see the tools work, no AI client needed
+uv run store-mcp --db store.db --seed     # create the demo store for the clients below
 ```
 
 **Claude Code**
