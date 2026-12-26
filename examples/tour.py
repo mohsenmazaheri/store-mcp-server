@@ -25,7 +25,7 @@ async def tour(db: Path) -> None:
             print(f"\n> {name}({shown})")
             result = await client.call_tool(name, arguments)
             if result.is_error:
-                print(f"  error: {result.content[0].text}")
+                print(f"  refused: {result.content[0].text}")
                 return None
             data = result.structured_content
             return data.get("result", data)
@@ -52,7 +52,10 @@ async def tour(db: Path) -> None:
             print(f"  {row['group']:<9} {row['orders']:>3} orders {row['units']:>4} units "
                   f"{row['revenue_eur']:>10.2f} EUR")
 
+        print("\n# Two calls that should be refused")
+        print("# 1. A wrong order id: the message tells the assistant how to correct it")
         await call("get_order", order_id="42")
+        print("\n# 2. A stock change: this server is read-only, so the write tool does not exist")
         await call("adjust_stock", sku="TENT-01", delta=5, expected_stock=9, reason="test")
 
 

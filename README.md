@@ -6,7 +6,7 @@ It ships with a fictional demo store, so you can try it in two minutes.
 
 ![Output of the tour: product search, low stock, an order, a sales report and two refused calls](docs/tour.png)
 
-*Output of `examples/tour.py`, which starts the server and calls its tools through a real MCP client. The last call fails on purpose: without `--allow-writes` the write tool does not exist.*
+*Output of `examples/tour.py`, which starts the server and calls its tools through a real MCP client. The last two calls are refused on purpose, to show that a wrong id gets a helpful answer and that stock cannot be changed without `--allow-writes`.*
 
 ## Quick start
 
